@@ -18,3 +18,18 @@ declare module 'essentia.js' {
   export const EssentiaExtractor: unknown;
   export const EssentiaPlot: unknown;
 }
+
+// Declarations for specific dist paths used in dynamic imports
+declare module 'essentia.js/dist/essentia-wasm.es.js' {
+  export default function EssentiaWASM(): Promise<unknown>;
+}
+
+declare module 'essentia.js/dist/essentia.js-core.es.js' {
+  export class Essentia {
+    constructor(wasmModule: unknown);
+    HPCP?(signal: Float32Array): { hpcp: Float32Array };
+    Windowing?(signal: Float32Array, type?: string): { frame: Float32Array };
+    Spectrum?(frame: Float32Array): { spectrum: Float32Array };
+    SpectralPeaks?(spectrum: Float32Array): { frequencies: Float32Array; magnitudes: Float32Array };
+  }
+}
