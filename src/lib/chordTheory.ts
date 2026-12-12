@@ -266,12 +266,23 @@ export function scaleToCircleMap(match: ScaleMatch): Map<number, string> {
     const diatonic = INTERVAL_TO_DIATONIC[interval]; // 1-based, covers augmented intervals
     if (diatonic != null) {
       const position = diatonic - 1; // convert to 0-based circle position
-      const isChordTone = matchedPCs.has(pitchClass(note));
-      // On position collision prefer chord tone — otherwise first-wins hides the
-      // chord's own note (e.g. Cdim7 position 5: Ab non-chord-tone beats A/Bbb chord tone)
-      if (!map.has(position) || isChordTone) {
+      const pc = pitchClass(note);
+      const isChordTone = matchedPCs.has(pc);
+      if (!map.has(position)) {
         map.set(position, note);
+      } else if (isChordTone) {
+        const existing = map.get(position)!;
+        const existingIsChordTone = matchedPCs.has(pitchClass(existing));
+        if (existingIsChordTone) {
+          // Both notes are chord tones at this degree (e.g. Eb and E at III for C7#9
+          // half-whole diminished) — show both so neither disappears from the diagram
+          map.set(position, `${existing}/${note}`);
+        } else {
+          // New is chord tone, existing is not — replace (prefer chord tone)
+          map.set(position, note);
+        }
       }
+      // If neither the existing nor the new note is a chord tone, first-wins is fine
     }
   });
   return map;
