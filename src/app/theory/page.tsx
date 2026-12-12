@@ -247,19 +247,8 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
     : 0;
   const total = parsed?.degrees.length ?? 0;
 
-  // Reorder: chord-root-rooted perfect matches first, then other perfects, then partial
-  const sortedMatches = useMemo(() => {
-    if (!parsed) return scaleMatches;
-    const chordRoot = parsed.root;
-    const perfect = scaleMatches.filter(m => m.overlap === 1);
-    const partial = scaleMatches.filter(m => m.overlap < 1);
-    const perfectSorted = [...perfect].sort((a, b) => {
-      const aIsRoot = a.root === chordRoot ? 0 : 1;
-      const bIsRoot = b.root === chordRoot ? 0 : 1;
-      return aIsRoot - bIsRoot;
-    });
-    return [...perfectSorted, ...partial];
-  }, [scaleMatches, parsed]);
+  // Matches arrive pre-sorted (chord-root preferred, by findScaleMatches); keep as-is
+  const sortedMatches = scaleMatches;
 
   const perfect = sortedMatches.filter(m => m.overlap === 1);
   const visibleMatches = scalesExpanded ? sortedMatches : sortedMatches.slice(0, SCALE_PREVIEW_COUNT);
@@ -331,10 +320,16 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
                 const isChordTone = pc >= 0 && chordTonePCs.has(pc);
                 const isShared = isChordTone && sharedPCs.has(pc);
                 const muted = scaleNote != null && !isChordTone;
-                // Show chord degree label for chord tones, blank otherwise
-                const degreeLabel = isChordTone
-                  ? (parsed.degrees.find(d => notePC(d.note) === pc)?.label)
+                // Chord tones: use chord degree label; non-chord-tones: use scale degree label
+                const scaleDegIdx = scaleNote != null
+                  ? selectedScale.scaleNotes.findIndex(n => notePC(n) === pc)
+                  : -1;
+                const scaleDegLabel = scaleDegIdx >= 0
+                  ? selectedScale.scaleDegrees[scaleDegIdx]
                   : undefined;
+                const degreeLabel = isChordTone
+                  ? (parsed.degrees.find(d => notePC(d.note) === pc)?.label ?? scaleDegLabel)
+                  : scaleDegLabel;
                 return (
                   <Circle
                     key={pos}
@@ -546,8 +541,8 @@ export default function TheoryPage() {
 
     setChord1(p1);
     setChord2(p2);
-    setMatches1(p1 ? findScaleMatches(p1.degrees.map(d => d.note)) : []);
-    setMatches2(p2 ? findScaleMatches(p2.degrees.map(d => d.note)) : []);
+    setMatches1(p1 ? findScaleMatches(p1.degrees.map(d => d.note), 3, p1.root) : []);
+    setMatches2(p2 ? findScaleMatches(p2.degrees.map(d => d.note), 3, p2.root) : []);
     setSubmitted(true);
   }, [input1, input2]);
 

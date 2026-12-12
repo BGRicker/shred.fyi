@@ -4,7 +4,7 @@
  * Uses Essentia.js (WASM) for robust HPCP extraction and chord detection.
  */
 
-import { Chord } from 'tonal';
+import { Chord, Note } from 'tonal';
 import Essentia from 'essentia.js/dist/essentia.js-core.es.js';
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -75,8 +75,8 @@ export class AudioAnalyzer {
 
         const hpcp = new Array(12).fill(0);
         chord.notes.forEach(note => {
-          const idx = NOTE_NAMES.indexOf(note);
-          if (idx >= 0) hpcp[idx] = 1.0;
+          const pc = Note.chroma(note); // works for all enharmonic spellings (Eb, Bb, Ab, etc.)
+          if (pc != null) hpcp[pc] = 1.0;
         });
 
         const norm = Math.sqrt(hpcp.reduce((s, v) => s + v * v, 0));
@@ -95,18 +95,18 @@ export class AudioAnalyzer {
     return new Promise((resolve, reject) => {
       const check = () => {
         if (typeof window !== 'undefined' && window.EssentiaWASM) {
-          try {
-            window.EssentiaWASM().then((wasmModule: any) => {
-              // Instantiate the Essentia JS wrapper with the backend
-              this.essentia = new (Essentia as any)(wasmModule);
-              this.isInitialized = true;
-              console.log('[Essentia] Initialized via global WASM + JS Core');
-              resolve();
-            });
-          } catch (e) {
-            console.error('Error initializing Essentia:', e);
-            reject(e);
-          }
+          window.EssentiaWASM()
+            .then((wasmModule: any) => {
+              try {
+                this.essentia = new (Essentia as any)(wasmModule);
+                this.isInitialized = true;
+                console.log('[Essentia] Initialized');
+                resolve();
+              } catch (e) {
+                reject(e);
+              }
+            })
+            .catch(reject);
         } else {
           setTimeout(check, 100);
         }
@@ -161,101 +161,38 @@ export class AudioAnalyzer {
     if (!this.analyserNode || !this.essentia) return;
 
     const bufferSize = 4096;
-    const timeData = new Float32Array(bufferSize); // Get float time data directly
-
-    // Create algos
-    let algoWindow: any, algoSpectrum: any, algoHPCP: any;
-
-    try {
-      // @ts-ignore
-      algoWindow = new this.essentia.Windowing("hann", bufferSize);
-      // @ts-ignore
-      algoSpectrum = new this.essentia.Spectrum();
-      // @ts-ignore
-      algoHPCP = new this.essentia.HPCP();
-    } catch (e) {
-      console.warn("Constructor args failed, trying defaults", e);
-      try {
-        // @ts-ignore
-        algoWindow = new this.essentia.Windowing();
-        // @ts-ignore
-        algoSpectrum = new this.essentia.Spectrum();
-        // @ts-ignore
-        algoHPCP = new this.essentia.HPCP();
-      } catch (e2) {
-        console.error("Failed to create algorithms", e2);
-        return;
-      }
-    }
-
-    const _window = algoWindow;
-    const _spectrum = algoSpectrum;
-    const _hpcp = algoHPCP;
-
-    // Vector wrappers for memory views (Essentia specific)
-    // @ts-ignore
-    const vecIn = new this.essentia.std_vector_float();
-    // @ts-ignore
-    const vecWindowed = new this.essentia.std_vector_float();
-    // @ts-ignore
-    const vecSpectrum = new this.essentia.std_vector_float();
-    // @ts-ignore
-    const vecHPCP = new this.essentia.std_vector_float();
+    const timeData = new Float32Array(bufferSize);
 
     const analyze = () => {
-      if (!this.isRecording || !this.analyserNode || !this.essentia) {
-        // Cleanup
-        try {
-          _window.delete(); _spectrum.delete(); _hpcp.delete();
-          vecIn.delete(); vecWindowed.delete(); vecSpectrum.delete(); vecHPCP.delete();
-        } catch (e) { /* ignore cleanup errors */ }
-        return;
-      }
+      if (!this.isRecording || !this.analyserNode || !this.essentia) return;
 
       this.analyserNode.getFloatTimeDomainData(timeData);
-
       this.frameCount++;
 
-      // Startup gate
       if (this.frameCount < STARTUP_DELAY_FRAMES) {
-        if (this.isRecording) requestAnimationFrame(analyze);
+        requestAnimationFrame(analyze);
         return;
       }
 
-      // Check silence (RMS)
+      // Silence gate (RMS < -40 dBfs)
       let rms = 0;
-      for (let i = 0; i < timeData.length; i++) rms += timeData[i] * timeData[i];
-      rms = Math.sqrt(rms / timeData.length);
-
-      if (rms < 0.01) { // -40dBfs
+      for (let i = 0; i < bufferSize; i++) rms += timeData[i] * timeData[i];
+      rms = Math.sqrt(rms / bufferSize);
+      if (rms < 0.01) {
         this.consecutiveDetections = 0;
-        if (this.isRecording) requestAnimationFrame(analyze);
+        requestAnimationFrame(analyze);
         return;
       }
 
       try {
-        // 1. Array -> Vector
-        vecIn.resize(bufferSize, 0);
-        for (let i = 0; i < bufferSize; i++) {
-          vecIn.set(i, timeData[i]);
-        }
+        // Essentia JS wrapper exposes algorithms as processing methods, not constructors
+        const windowed = this.essentia.Windowing(timeData, 'hann');
+        const spectrum = this.essentia.Spectrum(windowed.frame);
+        const peaks = this.essentia.SpectralPeaks(spectrum.spectrum);
+        const hpcpResult = this.essentia.HPCP(peaks.frequencies, peaks.magnitudes);
+        const chroma = Array.from(hpcpResult.hpcp) as number[];
 
-        // 2. Windowing
-        _window.compute(vecIn, vecWindowed);
-
-        // 3. Spectrum
-        _spectrum.compute(vecWindowed, vecSpectrum);
-
-        // 4. HPCP
-        _hpcp.compute(vecSpectrum, vecHPCP);
-
-        // 5. Read back HPCP
-        const chroma = new Array(12);
-        for (let i = 0; i < 12; i++) chroma[i] = vecHPCP.get(i);
-
-        // 6. Detect Chord
         const result = this.detectFromChroma(chroma);
-
         if (result && this.onChordDetected) {
           this.onChordDetected(result);
         }
@@ -271,26 +208,24 @@ export class AudioAnalyzer {
   }
 
   private detectFromChroma(hpcp: number[]): ChordDetectionEvent | null {
-    // Normalize HPCP
-    const maxVal = Math.max(...hpcp, 0.00001);
-    const normalizedHPCP = hpcp.map(v => v / maxVal);
+    // L2-normalize input so cosine similarity = dot product with L2-normalized templates
+    const inputNorm = Math.sqrt(hpcp.reduce((s, v) => s + v * v, 0));
+    if (inputNorm < 0.0001) return null;
+    const normalizedHPCP = hpcp.map(v => v / inputNorm);
 
-    // Match templates
     let best: string | null = null;
     let bestScore = 0;
 
     for (const t of this.chordTemplates) {
       let score = 0;
       for (let i = 0; i < 12; i++) score += normalizedHPCP[i] * t.hpcp[i];
-      // Normalize by chord size
-      const normalizedScore = score / Math.sqrt(t.noteCount);
-      if (normalizedScore > bestScore) {
-        bestScore = normalizedScore;
+      // Both vectors are L2-normalized — score is cosine similarity; no /sqrt(noteCount)
+      if (score > bestScore) {
+        bestScore = score;
         best = t.name;
       }
     }
 
-    // Debug
     if (this.frameCount % 60 === 0) {
       console.log(`[Essentia] Best: ${best} (${bestScore.toFixed(2)})`);
     }
@@ -300,15 +235,13 @@ export class AudioAnalyzer {
       return null;
     }
 
-    // Hysteresis
+    // Hysteresis: both scores are cosine similarities on the same scale
     if (this.lastEmittedChord && best !== this.lastEmittedChord) {
       const currentTemplate = this.chordTemplates.find(t => t.name === this.lastEmittedChord);
       if (currentTemplate) {
         let currentScore = 0;
         for (let i = 0; i < 12; i++) currentScore += normalizedHPCP[i] * currentTemplate.hpcp[i];
-
         if (bestScore < currentScore * (1 + HYSTERESIS)) {
-          // Not strong enough to switch
           this.consecutiveDetections = 0;
           return null;
         }
@@ -323,10 +256,15 @@ export class AudioAnalyzer {
       this.consecutiveDetections = 1;
     }
 
-    if (this.consecutiveDetections >= MIN_FRAMES && this.candidateChord !== this.lastEmittedChord) {
-      console.log(`[EMIT] ${this.candidateChord}`);
-      this.lastEmittedChord = this.candidateChord;
-      return { chord: this.candidateChord!, confidence: bestScore, timestamp: Date.now() };
+    if (this.consecutiveDetections >= MIN_FRAMES) {
+      const isNewChord = this.candidateChord !== this.lastEmittedChord;
+      // Emit on chord change OR as a periodic heartbeat so sustained chords don't disappear
+      const isSustainedHeartbeat = this.consecutiveDetections % 60 === 0;
+      if (isNewChord || isSustainedHeartbeat) {
+        console.log(`[EMIT] ${this.candidateChord} (${isNewChord ? 'new' : 'sustained'})`);
+        this.lastEmittedChord = this.candidateChord;
+        return { chord: this.candidateChord!, confidence: bestScore, timestamp: Date.now() };
+      }
     }
 
     return null;
