@@ -432,7 +432,9 @@ const RecordingLoopSystem: React.FC<RecordingLoopSystemProps> = ({
   }, [loopEnd, detectedChords]);
 
   const handlePlayPause = () => {
-    const playbackDuration = loopEnd > 0 ? (loopEnd - loopStart) / 1000 : totalDuration;
+    // Only use loopEnd when audio is ready; stale loopEnd from a previous recording
+    // survives handleReset and would otherwise override the synthetic clock duration
+    const playbackDuration = isAudioReady && loopEnd > 0 ? (loopEnd - loopStart) / 1000 : totalDuration;
     // Block play while decoding: synthetic clock + isAudioReady flip stalls the playhead
     const canPlay = !isProcessingAudio && (isAudioReady || playbackDuration > 0);
 

@@ -260,12 +260,16 @@ export function chordDegreeInScale(chordRoot: string, scaleNotes: string[], scal
  */
 export function scaleToCircleMap(match: ScaleMatch): Map<number, string> {
   const map = new Map<number, string>();
+  const matchedPCs = new Set(match.matchedNotes.map(pitchClass).filter(pc => pc >= 0));
   match.scaleNotes.forEach((note, i) => {
     const interval = match.scaleIntervals[i];
     const diatonic = INTERVAL_TO_DIATONIC[interval]; // 1-based, covers augmented intervals
     if (diatonic != null) {
       const position = diatonic - 1; // convert to 0-based circle position
-      if (!map.has(position)) {
+      const isChordTone = matchedPCs.has(pitchClass(note));
+      // On position collision prefer chord tone — otherwise first-wins hides the
+      // chord's own note (e.g. Cdim7 position 5: Ab non-chord-tone beats A/Bbb chord tone)
+      if (!map.has(position) || isChordTone) {
         map.set(position, note);
       }
     }

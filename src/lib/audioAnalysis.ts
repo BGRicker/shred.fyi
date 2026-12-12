@@ -15,7 +15,7 @@ const CHORD_QUALITIES = ['', 'm', '7', 'maj7', 'm7'];
 const MIN_FRAMES = 10;           // Faster response (Essentia is more stable)
 const STARTUP_DELAY_FRAMES = 10;
 const CONFIDENCE_THRESHOLD = 0.6; // Higher confidence required
-const HYSTERESIS = 0.2;          // Stronger hysteresis
+const HYSTERESIS = 0.05;         // 5%: enough to debounce noise, allows C→C7 transitions
 
 export interface ChordDetectionEvent {
   chord: string;
@@ -184,13 +184,19 @@ export class AudioAnalyzer {
         return;
       }
 
+      // Essentia algorithms require WASM native vectors; free each in a finally block
+      let inputVec, windowedOut, spectrumOut, peaksOut, hpcpOut;
       try {
-        // Essentia JS wrapper exposes algorithms as processing methods, not constructors
-        const windowed = this.essentia.Windowing(timeData, 'hann');
-        const spectrum = this.essentia.Spectrum(windowed.frame);
-        const peaks = this.essentia.SpectralPeaks(spectrum.spectrum);
-        const hpcpResult = this.essentia.HPCP(peaks.frequencies, peaks.magnitudes);
-        const chroma = Array.from(hpcpResult.hpcp) as number[];
+        inputVec = this.essentia.arrayToVector(Array.from(timeData));
+        // Window type is 4th arg; zeroPhase=false, size=bufferSize
+        windowedOut = this.essentia.Windowing(inputVec, false, bufferSize, 'hann');
+        spectrumOut = this.essentia.Spectrum(windowedOut.frame);
+        peaksOut = this.essentia.SpectralPeaks(spectrumOut.spectrum);
+        hpcpOut = this.essentia.HPCP(peaksOut.frequencies, peaksOut.magnitudes);
+        // Essentia HPCP is A-first (index 0 = A); Note.chroma templates are C-first.
+        // Rotate by +3 so C-first[j] = A-first[(j+3) % 12]
+        const hpcpRaw = this.essentia.vectorToArray(hpcpOut.hpcp) as number[];
+        const chroma = Array.from({ length: 12 }, (_, j) => hpcpRaw[(j + 3) % 12]);
 
         const result = this.detectFromChroma(chroma);
         if (result && this.onChordDetected) {
@@ -198,6 +204,13 @@ export class AudioAnalyzer {
         }
       } catch (err) {
         console.error("Essentia processing error:", err);
+      } finally {
+        try { inputVec?.delete(); } catch { /* ignore */ }
+        try { windowedOut?.frame.delete(); } catch { /* ignore */ }
+        try { spectrumOut?.spectrum.delete(); } catch { /* ignore */ }
+        try { peaksOut?.frequencies.delete(); } catch { /* ignore */ }
+        try { peaksOut?.magnitudes.delete(); } catch { /* ignore */ }
+        try { hpcpOut?.hpcp.delete(); } catch { /* ignore */ }
       }
 
       if (this.isRecording) {
@@ -258,10 +271,13 @@ export class AudioAnalyzer {
 
     if (this.consecutiveDetections >= MIN_FRAMES) {
       const isNewChord = this.candidateChord !== this.lastEmittedChord;
-      // Emit on chord change OR as a periodic heartbeat so sustained chords don't disappear
+      // Also emit on first reaching MIN_FRAMES so a chord returning after silence
+      // re-emits within MIN_FRAMES frames instead of waiting 60 frames for the heartbeat
+      const isFirstConfidence = this.consecutiveDetections === MIN_FRAMES;
       const isSustainedHeartbeat = this.consecutiveDetections % 60 === 0;
-      if (isNewChord || isSustainedHeartbeat) {
-        console.log(`[EMIT] ${this.candidateChord} (${isNewChord ? 'new' : 'sustained'})`);
+      if (isNewChord || isFirstConfidence || isSustainedHeartbeat) {
+        const reason = isNewChord ? 'new' : isFirstConfidence ? 'resume' : 'sustained';
+        console.log(`[EMIT] ${this.candidateChord} (${reason})`);
         this.lastEmittedChord = this.candidateChord;
         return { chord: this.candidateChord!, confidence: bestScore, timestamp: Date.now() };
       }

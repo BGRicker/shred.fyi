@@ -39,7 +39,7 @@ function Circle({
   if (!hasNote) {
     circleClass += 'border-dashed border-sky-300/70 text-sky-400/50 bg-sky-50/30';
   } else if (muted) {
-    circleClass += 'border-gray-200 text-gray-400 bg-white/40';
+    circleClass += 'border-gray-300 text-gray-500 bg-white/40';
   } else if (isShared) {
     circleClass += 'border-amber-500 text-amber-700 bg-amber-100 shadow-md';
   } else {
@@ -284,6 +284,7 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
                   <button
                     key={scale.name}
                     onClick={() => setSelectedScaleIdx(idx)}
+                    aria-pressed={selectedScaleIdx === idx}
                     className={`px-3 py-1 text-xs font-semibold rounded-full border transition-colors ${
                       selectedScaleIdx === idx
                         ? 'bg-sky-600 border-sky-600 text-white shadow-sm'
