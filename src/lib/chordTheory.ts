@@ -240,6 +240,24 @@ export function chordDegreeInScale(chordRoot: string, scaleNotes: string[], scal
   return ROMAN[idx] ?? null;
 }
 
+// ── Scale → circle position map ───────────────────────────────────────────
+
+/**
+ * Maps each circle position (0–6) to the note at that degree in the given scale.
+ * Handles both 7-note and pentatonic (5-note) scales — gaps stay absent.
+ */
+export function scaleToCircleMap(match: ScaleMatch): Map<number, string> {
+  const map = new Map<number, string>();
+  match.scaleNotes.forEach((note, i) => {
+    const interval = match.scaleIntervals[i];
+    const mapping = INTERVAL_TO_DEGREE[interval];
+    if (mapping != null && !map.has(mapping.position)) {
+      map.set(mapping.position, note);
+    }
+  });
+  return map;
+}
+
 // ── Shared notes ───────────────────────────────────────────────────────────
 
 export function findSharedNotes(notesA: string[], notesB: string[]): Set<number> {

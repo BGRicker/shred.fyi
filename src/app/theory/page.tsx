@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import ChordBuilder from '@/components/ChordBuilder';
 import { Note } from 'tonal';
-import { parseChord, findScaleMatches, findSharedNotes, chordDegreeInScale, type ParsedChord, type ScaleMatch } from '@/lib/chordTheory';
+import { parseChord, findScaleMatches, findSharedNotes, chordDegreeInScale, scaleToCircleMap, type ParsedChord, type ScaleMatch } from '@/lib/chordTheory';
 
 // ── Circle component ──────────────────────────────────────────────────────
 
@@ -13,6 +13,7 @@ interface CircleProps {
   note?: string;
   label?: string; // degree label e.g. "b7"
   isShared?: boolean;
+  muted?: boolean; // scale note that is not a chord tone
   mode: 'reveal' | 'quiz';
   revealed?: boolean;
   quizValue?: string;
@@ -26,7 +27,7 @@ const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
 const DEGREE_LABELS = ['1', '2', '3', '4', '5', '6', '7'];
 
 function Circle({
-  position, note, label, isShared, mode, revealed,
+  position, note, label, isShared, muted, mode, revealed,
   quizValue = '', quizCorrect = null, onQuizChange, onQuizCheck,
 }: CircleProps) {
   const hasNote = !!note;
@@ -36,8 +37,9 @@ function Circle({
     'w-16 h-16 rounded-full border-2 flex items-center justify-center text-sm font-bold transition-all ';
 
   if (!hasNote) {
-    // Empty position — dashed border in both modes to distinguish from chord tones
     circleClass += 'border-dashed border-sky-300/70 text-sky-400/50 bg-sky-50/30';
+  } else if (muted) {
+    circleClass += 'border-gray-200 text-gray-400 bg-white/40';
   } else if (isShared) {
     circleClass += 'border-amber-500 text-amber-700 bg-amber-100 shadow-md';
   } else {
@@ -190,12 +192,14 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
   const [quizRevealed, setQuizRevealed] = useState<Record<number, boolean>>({});
   const [quizCorrect, setQuizCorrect] = useState<Record<number, boolean | null>>({});
   const [scalesExpanded, setScalesExpanded] = useState(false);
+  const [selectedScaleIdx, setSelectedScaleIdx] = useState(0);
 
-  // Reset quiz when chord changes (new analyze)
+  // Reset quiz + scale selection when chord changes
   useEffect(() => {
     setQuizValues({});
     setQuizRevealed({});
     setQuizCorrect({});
+    setSelectedScaleIdx(0);
   }, [parsed?.symbol]);
 
   const handleQuizChange = (pos: number, val: string) => {
@@ -213,13 +217,11 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
     if (!parsed) return;
     const newCorrect: Record<number, boolean> = {};
     const newRevealed: Record<number, boolean> = {};
-    // Grade chord-tone positions
     parsed.degrees.forEach(degree => {
       const entered = (quizValues[degree.position] ?? '').trim();
       newCorrect[degree.position] = notePC(entered) === notePC(degree.note);
       newRevealed[degree.position] = true;
     });
-    // Mark empty positions as "revealed" too (shows what they typed, ungraded)
     for (let pos = 0; pos < 7; pos++) {
       if (!parsed.degrees.find(d => d.position === pos)) {
         newRevealed[pos] = true;
@@ -245,11 +247,39 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
     : 0;
   const total = parsed?.degrees.length ?? 0;
 
-  const perfect = scaleMatches.filter(m => m.overlap === 1);
-  const partial = scaleMatches.filter(m => m.overlap < 1);
-  const allMatches = [...perfect, ...partial];
-  const visibleMatches = scalesExpanded ? allMatches : allMatches.slice(0, SCALE_PREVIEW_COUNT);
-  const hasMore = allMatches.length > SCALE_PREVIEW_COUNT;
+  // Reorder: chord-root-rooted perfect matches first, then other perfects, then partial
+  const sortedMatches = useMemo(() => {
+    if (!parsed) return scaleMatches;
+    const chordRoot = parsed.root;
+    const perfect = scaleMatches.filter(m => m.overlap === 1);
+    const partial = scaleMatches.filter(m => m.overlap < 1);
+    const perfectSorted = [...perfect].sort((a, b) => {
+      const aIsRoot = a.root === chordRoot ? 0 : 1;
+      const bIsRoot = b.root === chordRoot ? 0 : 1;
+      return aIsRoot - bIsRoot;
+    });
+    return [...perfectSorted, ...partial];
+  }, [scaleMatches, parsed]);
+
+  const perfect = sortedMatches.filter(m => m.overlap === 1);
+  const visibleMatches = scalesExpanded ? sortedMatches : sortedMatches.slice(0, SCALE_PREVIEW_COUNT);
+  const hasMore = sortedMatches.length > SCALE_PREVIEW_COUNT;
+
+  // Top 3 scales for toggle buttons
+  const topScales = sortedMatches.slice(0, 3);
+  const selectedScale = topScales[Math.min(selectedScaleIdx, topScales.length - 1)] ?? null;
+
+  // Map circle positions to scale notes for the selected scale
+  const scaleCircleMap = useMemo(
+    () => selectedScale ? scaleToCircleMap(selectedScale) : new Map<number, string>(),
+    [selectedScale]
+  );
+
+  // Chord tone pitch classes set for fast lookup
+  const chordTonePCs = useMemo(
+    () => new Set(parsed?.degrees.map(d => notePC(d.note)).filter(pc => pc >= 0) ?? []),
+    [parsed]
+  );
 
   return (
     <div className="bg-white/40 backdrop-blur-sm border border-white/60 rounded-2xl p-5 space-y-4 shadow-sm shadow-sky-900/10">
@@ -257,10 +287,68 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
 
       {parsed ? (
         <>
+          {/* Scale toggle buttons (reveal mode only) */}
+          {mode === 'reveal' && topScales.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap gap-1.5">
+                {topScales.map((scale, idx) => (
+                  <button
+                    key={scale.name}
+                    onClick={() => setSelectedScaleIdx(idx)}
+                    className={`px-3 py-1 text-xs font-semibold rounded-full border transition-colors ${
+                      selectedScaleIdx === idx
+                        ? 'bg-sky-600 border-sky-600 text-white shadow-sm'
+                        : 'bg-white/60 border-sky-200 text-sky-700 hover:bg-sky-50'
+                    }`}
+                  >
+                    {scale.name}
+                    {scale.overlap === 1 && (
+                      <span className={`ml-1 text-[9px] ${selectedScaleIdx === idx ? 'text-sky-200' : 'text-emerald-500'}`}>✓</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              {selectedScale && (
+                <p className="text-[10px] text-sky-500 pl-0.5">
+                  {Math.round(selectedScale.overlap * 100)}% match ·{' '}
+                  {selectedScale.overlap < 1 && selectedScale.outsideNotes.length > 0
+                    ? `${selectedScale.outsideNotes.join(', ')} outside scale`
+                    : 'all chord tones in scale'}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Circle diagram */}
           <div className="flex gap-2 justify-center flex-wrap">
             {Array.from({ length: 7 }, (_, pos) => {
               const degree = parsed.degrees.find(d => d.position === pos);
+
+              if (mode === 'reveal' && selectedScale) {
+                // Show scale notes; highlight chord tones, mute non-chord-tone scale notes
+                const scaleNote = scaleCircleMap.get(pos);
+                const pc = scaleNote != null ? notePC(scaleNote) : -1;
+                const isChordTone = pc >= 0 && chordTonePCs.has(pc);
+                const isShared = isChordTone && sharedPCs.has(pc);
+                const muted = scaleNote != null && !isChordTone;
+                // Show chord degree label for chord tones, blank otherwise
+                const degreeLabel = isChordTone
+                  ? (parsed.degrees.find(d => notePC(d.note) === pc)?.label)
+                  : undefined;
+                return (
+                  <Circle
+                    key={pos}
+                    position={pos}
+                    note={scaleNote}
+                    label={degreeLabel}
+                    isShared={isShared}
+                    muted={muted}
+                    mode="reveal"
+                  />
+                );
+              }
+
+              // Quiz mode or no scale: original chord-tone circles
               const isShared = degree ? sharedPCs.has(notePC(degree.note)) : false;
               return (
                 <Circle
@@ -321,32 +409,34 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
               className="flex items-center gap-1.5 text-xs text-sky-600 font-semibold uppercase tracking-wider hover:text-sky-800 transition-colors"
             >
               <span className={`transition-transform duration-200 ${scalesExpanded ? 'rotate-90' : ''}`}>▶</span>
-              Scale matches
+              All scale matches
               {perfect.length > 0 && (
                 <span className="ml-1 px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded text-[10px] font-bold normal-case">
                   {perfect.length} perfect
                 </span>
               )}
             </button>
-            {allMatches.length === 0 && (
+            {sortedMatches.length === 0 && (
               <p className="text-sky-400 text-xs pl-4">No matches found</p>
             )}
-            <div className="space-y-1">
-              {visibleMatches.map(m => (
-                <ScaleMatchRow
-                  key={m.name}
-                  match={m}
-                  isPerfect={m.overlap === 1}
-                  chordRoots={parsed ? [{ symbol: parsed.symbol, root: parsed.root }] : undefined}
-                />
-              ))}
-            </div>
-            {hasMore && !scalesExpanded && (
+            {scalesExpanded && (
+              <div className="space-y-1">
+                {visibleMatches.map(m => (
+                  <ScaleMatchRow
+                    key={m.name}
+                    match={m}
+                    isPerfect={m.overlap === 1}
+                    chordRoots={parsed ? [{ symbol: parsed.symbol, root: parsed.root }] : undefined}
+                  />
+                ))}
+              </div>
+            )}
+            {scalesExpanded && hasMore && (
               <button
-                onClick={() => setScalesExpanded(true)}
+                onClick={() => setScalesExpanded(false)}
                 className="text-xs text-sky-400 hover:text-sky-600 pl-1 transition-colors"
               >
-                + {allMatches.length - SCALE_PREVIEW_COUNT} more scales
+                Show less
               </button>
             )}
           </div>
