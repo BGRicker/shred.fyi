@@ -54,6 +54,7 @@ const RecordingLoopSystem: React.FC<RecordingLoopSystemProps> = ({
   const audioStartTimeRef = useRef<number>(0);
   const pauseTimeRef = useRef<number>(0);
   const scheduleNextLoopRef = useRef<NodeJS.Timeout | null>(null);
+  const syntheticStartTimeRef = useRef<number>(0);
   // --- End of redesigned state ---
 
   const lastEmittedPlaybackChordRef = useRef<string | null>(null);
@@ -419,25 +420,51 @@ const RecordingLoopSystem: React.FC<RecordingLoopSystemProps> = ({
     return newBuffer;
   };
 
+  // Calculate total duration in seconds (fallback to detected chord span while recording)
+  const totalDuration = useMemo(() => {
+    if (loopEnd > 0) return loopEnd / 1000;
+    if (detectedChords.length > 1) {
+      const start = detectedChords[0].timestamp;
+      const end = detectedChords[detectedChords.length - 1].timestamp;
+      return Math.max(0, (end - start) / 1000 + 2); // give a little tail
+    }
+    return 0;
+  }, [loopEnd, detectedChords]);
+
   const handlePlayPause = () => {
-    if (!isAudioReady) return;
+    // Only use loopEnd when audio is ready; stale loopEnd from a previous recording
+    // survives handleReset and would otherwise override the synthetic clock duration
+    const playbackDuration = isAudioReady && loopEnd > 0 ? (loopEnd - loopStart) / 1000 : totalDuration;
+    // Block play while decoding: synthetic clock + isAudioReady flip stalls the playhead
+    const canPlay = !isProcessingAudio && (isAudioReady || playbackDuration > 0);
+
+    if (!canPlay) return;
 
     if (isPlaying) {
       // Pause
-      stopWebAudioLoop();
-      // Calculate pause position
-      if (audioContextRef.current) {
-        const elapsed = audioContextRef.current.currentTime - audioStartTimeRef.current;
-        const duration = (loopEnd - loopStart) / 1000;
-        pauseTimeRef.current = elapsed % duration;
+      if (isAudioReady) {
+        stopWebAudioLoop();
+        // Calculate pause position
+        if (audioContextRef.current) {
+          const elapsed = audioContextRef.current.currentTime - audioStartTimeRef.current;
+          const duration = (loopEnd - loopStart) / 1000;
+          pauseTimeRef.current = elapsed % duration;
+        }
+      } else {
+        const elapsed = performance.now() / 1000 - syntheticStartTimeRef.current;
+        pauseTimeRef.current = playbackDuration > 0 ? elapsed % playbackDuration : 0;
       }
       setIsPlaying(false);
     } else {
       // Play
-      if (audioContextRef.current?.state === 'suspended') {
-        audioContextRef.current.resume();
+      if (isAudioReady) {
+        if (audioContextRef.current?.state === 'suspended') {
+          audioContextRef.current.resume();
+        }
+        startWebAudioLoop(pauseTimeRef.current);
+      } else {
+        syntheticStartTimeRef.current = performance.now() / 1000 - pauseTimeRef.current;
       }
-      startWebAudioLoop(pauseTimeRef.current);
       setIsPlaying(true);
     }
   };
@@ -475,19 +502,38 @@ const RecordingLoopSystem: React.FC<RecordingLoopSystemProps> = ({
     const sorted = [...detectedChords].sort((a, b) => a.timestamp - b.timestamp);
     const startTimestamp = sorted[0].timestamp;
 
-    let closestEvent = sorted[0];
+    // Find the closest event to determine which chord block we're updating
+    let closestIndex = 0;
     let closestDistance = Math.abs(((sorted[0].timestamp - startTimestamp) / 1000) - relativeTimestamp);
 
-    sorted.forEach(event => {
+    sorted.forEach((event, index) => {
       const relativeTime = (event.timestamp - startTimestamp) / 1000;
       const distance = Math.abs(relativeTime - relativeTimestamp);
       if (distance < closestDistance) {
         closestDistance = distance;
-        closestEvent = event;
+        closestIndex = index;
       }
     });
 
-    onUpdateChord(closestEvent.timestamp, newChord);
+    const targetChordName = sorted[closestIndex].chord;
+
+    // Find all consecutive events with the same chord name (the entire chord block)
+    // Walk backwards to find the start of the block
+    let blockStart = closestIndex;
+    while (blockStart > 0 && sorted[blockStart - 1].chord === targetChordName) {
+      blockStart--;
+    }
+
+    // Walk forwards to find the end of the block
+    let blockEnd = closestIndex;
+    while (blockEnd < sorted.length - 1 && sorted[blockEnd + 1].chord === targetChordName) {
+      blockEnd++;
+    }
+
+    // Update all events in this chord block
+    for (let i = blockStart; i <= blockEnd; i++) {
+      onUpdateChord(sorted[i].timestamp, newChord);
+    }
   }, [detectedChords, onUpdateChord]);
 
   // Update current time and chord during playback
@@ -495,36 +541,51 @@ const RecordingLoopSystem: React.FC<RecordingLoopSystemProps> = ({
     let animationFrame: number;
 
     const update = () => {
-      if (isPlaying && audioContextRef.current && audioStartTimeRef.current > 0) {
-        const elapsed = audioContextRef.current.currentTime - audioStartTimeRef.current;
-        const duration = (loopEnd - loopStart) / 1000;
+      if (isPlaying) {
+        const useSyntheticPlayback = !isAudioReady;
+        const duration = useSyntheticPlayback
+          ? totalDuration
+          : (loopEnd - loopStart) / 1000;
 
-        if (duration > 0) {
-          const currentLoopTime = elapsed % duration;
-          setCurrentTime(currentLoopTime); // Keep in seconds for ChordProgression
+        if (duration <= 0) {
+          animationFrame = requestAnimationFrame(update);
+          return;
+        }
 
-          // Better chord finding logic
-          if (adjustedChords.length > 0) {
-            const relativeChords = adjustedChords;
+        let elapsed = 0;
+        if (useSyntheticPlayback) {
+          elapsed = Math.max(0, performance.now() / 1000 - syntheticStartTimeRef.current);
+        } else if (audioContextRef.current && audioStartTimeRef.current > 0) {
+          elapsed = audioContextRef.current.currentTime - audioStartTimeRef.current;
+        } else {
+          animationFrame = requestAnimationFrame(update);
+          return;
+        }
 
-            // Find chord that starts before current time and ends after (or is the last one before current time)
-            let activeChord = null;
-            for (let i = 0; i < relativeChords.length; i++) {
-              if (relativeChords[i].timestamp <= currentLoopTime) {
-                activeChord = relativeChords[i];
-              } else {
-                break;
-              }
+        const currentLoopTime = elapsed % duration;
+        setCurrentTime(currentLoopTime); // Keep in seconds for ChordProgression
+
+        // Better chord finding logic
+        if (adjustedChords.length > 0) {
+          const relativeChords = adjustedChords;
+
+          // Find chord that starts before current time and ends after (or is the last one before current time)
+          let activeChord = null;
+          for (let i = 0; i < relativeChords.length; i++) {
+            if (relativeChords[i].timestamp <= currentLoopTime) {
+              activeChord = relativeChords[i];
+            } else {
+              break;
             }
+          }
 
-            if (activeChord && activeChord.chord !== lastEmittedPlaybackChordRef.current) {
-              lastEmittedPlaybackChordRef.current = activeChord.chord;
-              onPlaybackChordChange(activeChord.chord);
-            } else if (!activeChord && lastEmittedPlaybackChordRef.current !== null) {
-              // If no active chord (e.g., before first chord starts)
-              lastEmittedPlaybackChordRef.current = null;
-              onPlaybackChordChange(null);
-            }
+          if (activeChord && activeChord.chord !== lastEmittedPlaybackChordRef.current) {
+            lastEmittedPlaybackChordRef.current = activeChord.chord;
+            onPlaybackChordChange(activeChord.chord);
+          } else if (!activeChord && lastEmittedPlaybackChordRef.current !== null) {
+            // If no active chord (e.g., before first chord starts)
+            lastEmittedPlaybackChordRef.current = null;
+            onPlaybackChordChange(null);
           }
         }
 
@@ -537,18 +598,7 @@ const RecordingLoopSystem: React.FC<RecordingLoopSystemProps> = ({
     }
 
     return () => cancelAnimationFrame(animationFrame);
-  }, [isPlaying, loopEnd, loopStart, adjustedChords, onPlaybackChordChange]);
-
-  // Calculate total duration in seconds (fallback to detected chord span while recording)
-  const totalDuration = useMemo(() => {
-    if (loopEnd > 0) return loopEnd / 1000;
-    if (detectedChords.length > 1) {
-      const start = detectedChords[0].timestamp;
-      const end = detectedChords[detectedChords.length - 1].timestamp;
-      return Math.max(0, (end - start) / 1000 + 2); // give a little tail
-    }
-    return 0;
-  }, [loopEnd, detectedChords]);
+  }, [isPlaying, isAudioReady, loopEnd, loopStart, totalDuration, adjustedChords, onPlaybackChordChange]);
 
   // Normalize chords for display (relative to start time)
   const displayChords = useMemo(() => {

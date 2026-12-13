@@ -1,8 +1,9 @@
 import { Slider } from '@/components/ui/slider';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronDown, ScanEye, Eye } from 'lucide-react';
 import { ScaleSuggestion } from '@/types/music';
+import { Scale } from 'tonal';
 
 interface ScaleSuggestionsProps {
   suggestions: ScaleSuggestion[];
@@ -31,9 +32,37 @@ const ScaleSuggestions: React.FC<ScaleSuggestionsProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
 
+  const displaySuggestions = useMemo(() => {
+    if (!activeScaleName) return suggestions;
+
+    const hasActiveScale = suggestions.some(
+      s => s.name.toLowerCase() === activeScaleName.toLowerCase()
+    );
+
+    if (hasActiveScale || scaleMode !== 'fixed') return suggestions;
+
+    try {
+      const activeScale = Scale.get(activeScaleName);
+      if (!activeScale.notes || activeScale.notes.length === 0) return suggestions;
+
+      return [
+        {
+          name: activeScaleName,
+          notes: activeScale.notes,
+          intervals: activeScale.intervals,
+          quality: 'perfect' as const
+        },
+        ...suggestions
+      ];
+    } catch {
+      return suggestions;
+    }
+  }, [suggestions, activeScaleName, scaleMode]);
+
   const selectedScale =
-    suggestions.find(s => s.name.toLowerCase() === (activeScaleName || '').toLowerCase()) ||
-    suggestions[0];
+    displaySuggestions.find(
+      s => s.name.toLowerCase() === (activeScaleName || '').toLowerCase()
+    ) || displaySuggestions[0];
 
   if (!selectedScale) return null;
 
@@ -98,7 +127,7 @@ const ScaleSuggestions: React.FC<ScaleSuggestionsProps> = ({
                 transition={{ duration: 0.2 }}
                 className="absolute top-full left-0 right-0 mt-2 bg-white backdrop-blur-md rounded-2xl border-2 border-green-300 shadow-2xl z-50 max-h-96 overflow-y-auto"
               >
-                {suggestions.map((option) => (
+                {displaySuggestions.map((option) => (
                   <button
                     key={option.name}
                     onClick={() => {

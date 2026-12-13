@@ -138,7 +138,7 @@ const SCALE_TYPES = [
 
 const ROOTS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 
-export function findScaleMatches(chordNotes: string[], topN = 3): ScaleMatch[] {
+export function findScaleMatches(chordNotes: string[], topN = 3, preferredRoot?: string): ScaleMatch[] {
   if (chordNotes.length === 0) return [];
 
   const chordPCs = chordNotes.map(pitchClass).filter(pc => pc >= 0);
@@ -206,8 +206,19 @@ export function findScaleMatches(chordNotes: string[], topN = 3): ScaleMatch[] {
     }
   }
 
-  // Return: all 100% matches + top N partial
+  // Sort perfect matches: preferred-root first (by pitch class), then by SCALE_TYPES index
+  const preferredPC = preferredRoot != null ? pitchClass(preferredRoot) : -1;
   const perfect = deduped.filter(m => m.overlap === 1);
+  if (preferredPC >= 0) {
+    perfect.sort((a, b) => {
+      const aIsRoot = pitchClass(a.root) === preferredPC ? 0 : 1;
+      const bIsRoot = pitchClass(b.root) === preferredPC ? 0 : 1;
+      if (aIsRoot !== bIsRoot) return aIsRoot - bIsRoot;
+      const aIdx = SCALE_TYPES.findIndex(t => a.name === `${a.root} ${t}`);
+      const bIdx = SCALE_TYPES.findIndex(t => b.name === `${b.root} ${t}`);
+      return (aIdx === -1 ? SCALE_TYPES.length : aIdx) - (bIdx === -1 ? SCALE_TYPES.length : bIdx);
+    });
+  }
   const partial = deduped.filter(m => m.overlap < 1).slice(0, topN);
 
   return [...perfect.slice(0, 6), ...partial];
@@ -238,6 +249,43 @@ export function chordDegreeInScale(chordRoot: string, scaleNotes: string[], scal
     return deg ? ROMAN[deg - 1] ?? null : null;
   }
   return ROMAN[idx] ?? null;
+}
+
+// ── Scale → circle position map ───────────────────────────────────────────
+
+/**
+ * Maps each circle position (0–6) to the note at that degree in the given scale.
+ * Uses INTERVAL_TO_DIATONIC so augmented intervals (e.g. 2A in Hungarian major)
+ * are placed correctly. Gaps (pentatonic missing degrees) stay absent.
+ */
+export function scaleToCircleMap(match: ScaleMatch): Map<number, string> {
+  const map = new Map<number, string>();
+  const matchedPCs = new Set(match.matchedNotes.map(pitchClass).filter(pc => pc >= 0));
+  match.scaleNotes.forEach((note, i) => {
+    const interval = match.scaleIntervals[i];
+    const diatonic = INTERVAL_TO_DIATONIC[interval]; // 1-based, covers augmented intervals
+    if (diatonic != null) {
+      const position = diatonic - 1; // convert to 0-based circle position
+      const pc = pitchClass(note);
+      const isChordTone = matchedPCs.has(pc);
+      if (!map.has(position)) {
+        map.set(position, note);
+      } else if (isChordTone) {
+        const existing = map.get(position)!;
+        const existingIsChordTone = matchedPCs.has(pitchClass(existing));
+        if (existingIsChordTone) {
+          // Both notes are chord tones at this degree (e.g. Eb and E at III for C7#9
+          // half-whole diminished) — show both so neither disappears from the diagram
+          map.set(position, `${existing}/${note}`);
+        } else {
+          // New is chord tone, existing is not — replace (prefer chord tone)
+          map.set(position, note);
+        }
+      }
+      // If neither the existing nor the new note is a chord tone, first-wins is fine
+    }
+  });
+  return map;
 }
 
 // ── Shared notes ───────────────────────────────────────────────────────────
