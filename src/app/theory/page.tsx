@@ -315,15 +315,24 @@ function ChordRow({ label, parsed, sharedPCs, mode, scaleMatches }: ChordRowProp
               const degree = parsed.degrees.find(d => d.position === pos);
 
               if (mode === 'reveal' && selectedScale) {
-                // Show scale notes; highlight chord tones, mute non-chord-tone scale notes
+                // Show scale notes; highlight chord tones, mute non-chord-tone scale notes.
+                // scaleToCircleMap may return "X/Y" when two chord tones share a diatonic degree
                 const scaleNote = scaleCircleMap.get(pos);
-                const pc = scaleNote != null ? notePC(scaleNote) : -1;
-                const isChordTone = pc >= 0 && chordTonePCs.has(pc);
+                const scaleParts = scaleNote != null ? scaleNote.split('/') : [];
+                // Find a chord-tone part first so isChordTone / isShared / label are correct
+                const chordTonePart = scaleParts.find(n => {
+                  const npc = notePC(n);
+                  return npc >= 0 && chordTonePCs.has(npc);
+                });
+                const pc = chordTonePart != null
+                  ? notePC(chordTonePart)
+                  : (scaleParts[0] != null ? notePC(scaleParts[0]) : -1);
+                const isChordTone = chordTonePart != null;
                 const isShared = isChordTone && sharedPCs.has(pc);
                 const muted = scaleNote != null && !isChordTone;
-                // Chord tones: use chord degree label; non-chord-tones: use scale degree label
-                const scaleDegIdx = scaleNote != null
-                  ? selectedScale.scaleNotes.findIndex(n => notePC(n) === pc)
+                // Label: chord tone uses chord degree; non-chord-tone uses scale degree
+                const scaleDegIdx = scaleParts[0] != null
+                  ? selectedScale.scaleNotes.findIndex(n => notePC(n) === notePC(scaleParts[0]))
                   : -1;
                 const scaleDegLabel = scaleDegIdx >= 0
                   ? selectedScale.scaleDegrees[scaleDegIdx]
